@@ -1,0 +1,181 @@
+ <!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>نظام مطاحن عدن - الإصدار المستقر</title>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-firestore.js"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.17.0/xlsx.full.min.js"></script>
+    <style>
+        :root { --primary: #1a5c41; --accent: #2ecc71; --error: #e74c3c; }
+        body { font-family: 'Segoe UI', Tahoma, sans-serif; margin: 0; background: #f0f2f5; color: #333; }
+        .app-bar { background: var(--primary); color: white; padding: 15px; text-align: center; font-size: 20px; font-weight: bold; position: sticky; top: 0; z-index: 1000; box-shadow: 0 2px 5px rgba(0,0,0,0.2); }
+        .container { padding: 15px; max-width: 500px; margin: auto; }
+        .card { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 4px 10px rgba(0,0,0,0.1); margin-bottom: 20px; border-top: 4px solid var(--primary); }
+        input { width: 100%; padding: 12px; margin: 8px 0; border: 1px solid #ddd; border-radius: 8px; box-sizing: border-box; font-size: 16px; }
+        .btn { width: 100%; padding: 15px; border: none; border-radius: 8px; font-weight: bold; font-size: 16px; cursor: pointer; margin-top: 10px; color: white; transition: 0.2s; }
+        .btn-main { background: var(--primary); }
+        .btn-driver { background: var(--accent); }
+        .btn-excel { background: #217346; margin-top: 0; }
+        #reader { width: 100%; border-radius: 10px; display: none; margin-top: 15px; border: 2px solid var(--primary); overflow: hidden; }
+        .report-box { overflow-x: auto; background: white; border-radius: 8px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { padding: 10px; border: 1px solid #eee; text-align: center; }
+        th { background: #f8f9fa; color: var(--primary); }
+        .loading { color: var(--primary); font-weight: bold; animation: blink 1s infinite; }
+        @keyframes blink { 50% { opacity: 0.5; } }
+    </style>
+</head>
+<body>
+
+<div class="app-bar">🏭 نظام الرقابة - مطاحن عدن</div>
+
+<div class="container">
+    
+    <div id="view-gate" class="card">
+        <h3>📦 ترحيل جديد</h3>
+        <input type="number" id="driver-id" placeholder="رقم البصمة (مثلاً: 3)" oninput="fetchDriver()">
+        <div id="driver-label" style="font-weight:bold; color:var(--primary); margin:5px 0;"></div>
+        <input type="text" id="truck-no" placeholder="رقم السيارة">
+        <input type="text" id="load-info" placeholder="تفاصيل الحمولة">
+        <button class="btn btn-main" onclick="gateOut()">تثبيت الخروج والترحيل</button>
+    </div>
+
+    <div id="view-driver" class="card" style="display:none;">
+        <h3>🚚 وضع السائق</h3>
+        <div id="status-msg" style="margin-bottom:10px;">أنت الآن في الطريق إلى العميل...</div>
+        <button class="btn btn-driver" id="btn-arrive" onclick="handleArrival()">📍 أنا وصلت (تفعيل الكاميرا)</button>
+        <div id="reader"></div>
+        <p id="hint" style="display:none; color:var(--error); font-weight:bold; margin-top:10px;">قم بمسح كود العميل لإغلاق التقرير</p>
+    </div>
+
+    <div class="card">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+            <h3>📊 التقارير</h3>
+            <button class="btn btn-excel" style="width:auto; padding:8px 15px;" onclick="exportXLS()">Excel</button>
+        </div>
+        <div class="report-box">
+            <table>
+                <thead>
+                    <tr>
+                        <th>السائق</th><th>السيارة</th><th>الخروج</th><th>المسافة</th><th>الحالة</th>
+                    </tr>
+                </thead>
+                <tbody id="table-body"></tbody>
+            </table>
+        </div>
+    </div>
+
+</div>
+
+<script>
+    // --- إعدادات Firebase ---
+    const config = { databaseURL: "https://millidentitysystem-default-rtdb.firebaseio.com", projectId: "millidentitysystem" };
+    if (!firebase.apps.length) firebase.initializeApp(config);
+    const db = firebase.firestore();
+
+    let driverData = null;
+    let tripID = null;
+    let startLoc = null;
+
+    // --- بحث السائق ---
+    async function fetchDriver() {
+        const id = document.getElementById('driver-id').value;
+        if(!id) return;
+        const doc = await db.collection("السائقين").doc(id).get();
+        if(doc.exists) {
+            driverData = doc.data();
+            document.getElementById('driver-label').innerText = "✅ " + driverData.n;
+        }
+    }
+
+    // --- ترحيل البوابة ---
+    function gateOut() {
+        if(!driverData) return alert("سجل السائق أولاً!");
+        
+        navigator.geolocation.getCurrentPosition(async (pos) => {
+            startLoc = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+            tripID = "T-" + Date.now();
+            
+            const data = {
+                سائق: driverData.n,
+                شاحنة: document.getElementById('truck-no').value,
+                خروج: firebase.firestore.FieldValue.serverTimestamp(),
+                موقع_المصنع: new firebase.firestore.GeoPoint(startLoc.lat, startLoc.lon),
+                حالة: "في الطريق"
+            };
+
+            await db.collection("التقارير").doc(tripID).set(data);
+            alert("تم الترحيل بنجاح!");
+            document.getElementById('view-gate').style.display = 'none';
+            document.getElementById('view-driver').style.display = 'block';
+        }, () => alert("تنبيه: يجب تفعيل الـ GPS لتشغيل النظام!"));
+    }
+
+    // --- معالجة الوصول (كاميرا مطورة) ---
+    function handleArrival() {
+        navigator.geolocation.getCurrentPosition(async (pos) => {
+            const endLoc = { lat: pos.coords.latitude, lon: pos.coords.longitude };
+            const dist = getDistance(startLoc.lat, startLoc.lon, endLoc.lat, endLoc.lon);
+
+            await db.collection("التقارير").doc(tripID).update({
+                موقع_الوصول: new firebase.firestore.GeoPoint(endLoc.lat, endLoc.lon),
+                المسافة: dist.toFixed(2) + " كم",
+                حالة: "وصل للموقع"
+            });
+
+            document.getElementById('btn-arrive').style.display = 'none';
+            document.getElementById('reader').style.display = 'block';
+            document.getElementById('hint').style.display = 'block';
+            
+            // بدء الكاميرا مع معالجة الأخطاء
+            const html5QrCode = new Html5Qrcode("reader");
+            const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+
+            html5QrCode.start({ facingMode: "environment" }, config, async (decodedText) => {
+                await db.collection("التقارير").doc(tripID).update({
+                    حالة: "تم التسليم ✅",
+                    وصول: firebase.firestore.FieldValue.serverTimestamp()
+                });
+                alert("تم إغلاق الرحلة بنجاح!");
+                html5QrCode.stop();
+                location.reload();
+            }).catch(err => {
+                console.error("Camera Error:", err);
+                alert("خطأ: تأكد من إعطاء إذن الكاميرا وفتح الرابط بـ HTTPS");
+            });
+        });
+    }
+
+    // --- تحديث التقارير ---
+    db.collection("التقارير").orderBy("خروج", "desc").onSnapshot(snap => {
+        const tbody = document.getElementById('table-body');
+        tbody.innerHTML = "";
+        snap.forEach(doc => {
+            const d = doc.data();
+            const time = d.خروج ? d.خروج.toDate().toLocaleTimeString('ar-YE') : '--';
+            tbody.innerHTML += `<tr>
+                <td>${d.سائق}</td><td>${d.شاحنة}</td>
+                <td>${time}</td><td>${d.المسافة || '...'}</td>
+                <td style="font-weight:bold;">${d.حالة}</td>
+            </tr>`;
+        });
+    });
+
+    function exportXLS() {
+        const wb = XLSX.utils.table_to_book(document.querySelector('table'));
+        XLSX.writeFile(wb, "رحلات_المطاحن.xlsx");
+    }
+
+    function getDistance(lat1, lon1, lat2, lon2) {
+        const R = 6371;
+        const dLat = (lat2-lat1)*Math.PI/180;
+        const dLon = (lon2-lon1)*Math.PI/180;
+        const a = Math.sin(dLat/2)*Math.sin(dLat/2) + Math.cos(lat1*Math.PI/180)*Math.cos(lat2*Math.PI/180)*Math.sin(dLon/2)*Math.sin(dLon/2);
+        return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    }
+</script>
+</body>
+</html>
